@@ -60,7 +60,7 @@ export const buildFeatureModel = (
   // on a node the tags expression would exclude — never silently inert. The
   // name check also runs in the config-time scan (scan-tag-declarations.ts),
   // which is what anchors the common case; this is the backstop for a file
-  // the scan's `features` filter did not cover.
+  // vitest compiles that the scan never read.
   const astTags = collectAstTags(document.feature);
 
   assertSupportedTags(astTags, uri);

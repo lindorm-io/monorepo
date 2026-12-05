@@ -108,3 +108,13 @@ export const errorShape = (error: GherkinError): object => ({
   details: error.details,
   message: error.message,
 });
+
+const DOCUMENTED_SKIPPED_DIRECTORIES =
+  /dot-named director(?:y|ies)(?:(?:,| and| or)\s+(?:\* )?`[^`]+`)+/g;
+
+const QUOTED_NAME = /`([^`]+)`/g;
+
+export const listDocumentedSkippedDirectories = (text: string): Array<Array<string>> =>
+  [...text.matchAll(DOCUMENTED_SKIPPED_DIRECTORIES)].map(([list]) =>
+    [...list.matchAll(QUOTED_NAME)].map(([, name]) => name),
+  );

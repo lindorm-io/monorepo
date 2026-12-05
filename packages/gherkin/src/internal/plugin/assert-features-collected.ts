@@ -2,6 +2,8 @@ import { isString } from "@lindorm/is";
 import { createFilter } from "vite";
 import { configDefaults } from "vitest/config";
 import { GherkinError } from "../../errors/GherkinError.js";
+import { createFeatureFilter } from "./create-feature-filter.js";
+import { toAnchored } from "./to-anchored.js";
 import { toRootUri } from "./to-root-uri.js";
 
 export type AssertFeaturesCollectedOptions = {
@@ -32,14 +34,6 @@ type UncollectedFeature = {
  */
 const toCadenceIndependent = (pattern: string): string =>
   pattern.replace(/\.(integration|weekly)\.feature$/, ".feature");
-
-/**
- * vite's createFilter leaves a `**`-leading pattern unanchored, matching
- * outside the directory vitest globs under; `./` makes it anchor like every
- * other relative pattern (pinned: assert-features-collected.test.ts).
- */
-const toAnchored = (pattern: string): string =>
-  pattern.startsWith("**") ? `./${pattern}` : pattern;
 
 /**
  * The companion of assert-features-covered.ts, closing the other half of the
@@ -77,11 +71,9 @@ export const assertFeaturesCollected = ({
       : createFilter(resolvedInclude.map(toCadenceIndependent).map(toAnchored), [], {
           resolve: matchDirectory,
         });
-  // resolve: root — the same anchoring as assert-features-covered.ts, so the
-  // two guards cannot disagree on which `features` pattern a file matches.
   const matchers = features.map((pattern) => ({
     pattern,
-    matches: createFilter([pattern], [], { resolve: root }),
+    matches: createFeatureFilter({ features: [pattern], root }),
   }));
 
   const uncollected: Array<UncollectedFeature> = files

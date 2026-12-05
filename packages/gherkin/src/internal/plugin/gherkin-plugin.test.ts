@@ -1,14 +1,20 @@
 import { isString } from "@lindorm/is";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { parseAst } from "vite";
 import { afterEach, describe, expect, test } from "vitest";
 import { configDefaults } from "vitest/config";
-import { capture, captureAsync, errorShape } from "../../__fixtures__/test-helpers.js";
+import {
+  capture,
+  captureAsync,
+  errorShape,
+  listDocumentedSkippedDirectories,
+} from "../../__fixtures__/test-helpers.js";
 import { buildFeatureModel } from "../model/build-feature-model.js";
 import type { GherkinVitePlugin } from "./gherkin-plugin.js";
 import { gherkinPlugin } from "./gherkin-plugin.js";
+import { SKIPPED_DIRECTORIES } from "./walk-feature-files.js";
 
 const MODEL_PREFIX = "const model = ";
 
@@ -111,6 +117,157 @@ describe("gherkinPlugin", () => {
       expect(extractModel(result?.code as string)).toEqual(
         buildFeatureModel(source, "src/features/a.feature"),
       );
+    });
+
+    test("should refuse with feature_not_included a feature file no `features` pattern covers, named root-relative", () => {
+      const [plugin] = gherkinPlugin();
+      plugin.configResolved({ root: "/repo/pkg" });
+
+      const error = capture(() =>
+        plugin.transform(source, "/repo/pkg/.drafts/d.feature"),
+      );
+
+      expect(error.code).toBe("feature_not_included");
+      expect(error.data).toEqual({
+        features: ["src/**/*.feature"],
+        orphans: [".drafts/d.feature"],
+        root: "/repo/pkg",
+      });
+      expect(error.file).toBe(".drafts/d.feature");
+      expect(error.id).toBe(".drafts/d.feature");
+      expect(errorShape(error)).toMatchSnapshot();
+    });
+
+    test("should name in the refusal's details, after the dot-named directories, exactly the directories the startup walk skips", () => {
+      const [plugin] = gherkinPlugin();
+      plugin.configResolved({ root: "/repo/pkg" });
+
+      const error = capture(() =>
+        plugin.transform(source, "/repo/pkg/.drafts/d.feature"),
+      );
+
+      expect(listDocumentedSkippedDirectories(String(error.details))).toEqual([
+        [...SKIPPED_DIRECTORIES],
+      ]);
+    });
+
+    test("should refuse an uncovered feature file before building its model — the coverage cause, never a tag error in it", () => {
+      const [plugin] = gherkinPlugin();
+      plugin.configResolved({ root: "/repo/pkg" });
+
+      const error = capture(() =>
+        plugin.transform(`@skip\n${source}`, "/repo/pkg/.drafts/d.feature"),
+      );
+
+      expect(error.code).toBe("feature_not_included");
+    });
+
+    test("should name a feature file above the root by its `../` path", () => {
+      const [plugin] = gherkinPlugin();
+      plugin.configResolved({ root: "/repo/pkg" });
+
+      const error = capture(() => plugin.transform(source, "/repo/shared/x.feature"));
+
+      expect(error.code).toBe("feature_not_included");
+      expect(error.data.orphans).toEqual(["../shared/x.feature"]);
+    });
+
+    test("should judge the path after its query suffix is stripped", () => {
+      const [plugin] = gherkinPlugin();
+      plugin.configResolved({ root: "/repo/pkg" });
+
+      const error = capture(() =>
+        plugin.transform(source, "/repo/pkg/.drafts/d.feature?v=abc"),
+      );
+
+      expect(error.code).toBe("feature_not_included");
+      expect(error.data.orphans).toEqual([".drafts/d.feature"]);
+    });
+
+    test("should compile a feature file outside the walk that a `features` pattern names", () => {
+      const [plugin] = gherkinPlugin({
+        features: ["src/**/*.feature", "../shared/x.feature"],
+      });
+      plugin.configResolved({ root: "/repo/pkg" });
+
+      const result = plugin.transform(source, "/repo/shared/x.feature");
+
+      expect(extractModel(result?.code as string)).toEqual(
+        buildFeatureModel(source, "../shared/x.feature"),
+      );
+    });
+
+    test("should refuse a feature file above the root under `**/*.feature` — a `**`-led pattern starts at the root", () => {
+      const [plugin] = gherkinPlugin({ features: ["**/*.feature"] });
+      plugin.configResolved({ root: "/repo/pkg" });
+
+      const error = capture(() => plugin.transform(source, "/repo/x.feature"));
+
+      expect(error.code).toBe("feature_not_included");
+      expect(error.data.orphans).toEqual(["../x.feature"]);
+    });
+
+    test("should judge a feature file under a root reached through a symbolic link by that root, though vite hands it the real path", async () => {
+      const parent = await realpath(
+        await mkdtemp(join(tmpdir(), "gherkin-plugin-linked-")),
+      );
+      const real = join(parent, "pkg");
+      const root = join(parent, "linked-pkg");
+
+      try {
+        await mkdir(join(real, "src"), { recursive: true });
+        await writeFile(join(real, "src", "a.feature"), source);
+        await symlink(real, root, "dir");
+
+        const [plugin] = gherkinPlugin();
+
+        await plugin.config({ root });
+        plugin.configResolved({ root });
+
+        const result = plugin.transform(source, join(real, "src", "a.feature"));
+        const error = capture(() =>
+          plugin.transform(source, join(real, ".drafts", "d.feature")),
+        );
+
+        expect(extractModel(result?.code as string)).toEqual(
+          buildFeatureModel(source, "src/a.feature"),
+        );
+        expect(error.data.orphans).toEqual([".drafts/d.feature"]);
+      } finally {
+        await rm(parent, { force: true, recursive: true });
+      }
+    });
+
+    test("should refuse a feature file outside a root reached through a symbolic link, named by its real path from the root — `features` naming it through the link does not cover it", async () => {
+      const parent = await realpath(
+        await mkdtemp(join(tmpdir(), "gherkin-plugin-linked-ancestor-")),
+      );
+      const real = join(parent, "real");
+      const root = join(parent, "link", "pkg");
+
+      try {
+        await mkdir(join(real, "pkg", "src"), { recursive: true });
+        await mkdir(join(real, "shared"), { recursive: true });
+        await writeFile(join(real, "pkg", "src", "a.feature"), source);
+        await writeFile(join(real, "shared", "x.feature"), source);
+        await symlink(real, join(parent, "link"), "dir");
+
+        const [plugin] = gherkinPlugin({
+          features: ["src/**/*.feature", "../shared/x.feature"],
+        });
+
+        await plugin.config({ root });
+        plugin.configResolved({ root });
+
+        const error = capture(() =>
+          plugin.transform(source, join(real, "shared", "x.feature")),
+        );
+
+        expect(error.code).toBe("feature_not_included");
+        expect(error.data.orphans).toEqual(["../../real/shared/x.feature"]);
+      } finally {
+        await rm(parent, { force: true, recursive: true });
+      }
     });
 
     test("should emit byte-identical output for identical input", () => {
@@ -337,6 +494,59 @@ describe("gherkinPlugin", () => {
         await expect(
           plugin.config({ root, test: { tags: [{ name: "smoke" }] } }),
         ).resolves.toEqual({ test: { tags: [{ name: "lane" }] } });
+      } finally {
+        await rm(root, { force: true, recursive: true });
+      }
+    });
+
+    test("should declare the tags of a feature file `features` lists outside the walk", async () => {
+      const root = await mkdtemp(join(tmpdir(), "gherkin-plugin-config-"));
+
+      try {
+        await mkdir(join(root, "src"), { recursive: true });
+        await mkdir(join(root, ".drafts"), { recursive: true });
+        await writeFile(
+          join(root, "src", "a.feature"),
+          ["@lane", "Feature: a", "", "  Scenario: s", "    Given a step"].join("\n"),
+        );
+        await writeFile(
+          join(root, ".drafts", "d.feature"),
+          ["@draft", "Feature: d", "", "  Scenario: s", "    Given a step"].join("\n"),
+        );
+
+        const [plugin] = gherkinPlugin({
+          features: ["src/**/*.feature", ".drafts/*.feature"],
+        });
+
+        await expect(plugin.config({ root })).resolves.toEqual({
+          test: { tags: [{ name: "lane" }, { name: "draft" }] },
+        });
+      } finally {
+        await rm(root, { force: true, recursive: true });
+      }
+    });
+
+    test("should validate the tag names of a feature file `features` lists outside the walk", async () => {
+      const root = await mkdtemp(join(tmpdir(), "gherkin-plugin-config-"));
+
+      try {
+        await mkdir(join(root, "src"), { recursive: true });
+        await mkdir(join(root, ".drafts"), { recursive: true });
+        await writeFile(join(root, "src", "a.feature"), "Feature: a\n");
+        await writeFile(
+          join(root, ".drafts", "d.feature"),
+          ["Feature: d", "", "  @issue(1234)", "  Scenario: s", "    Given a step"].join(
+            "\n",
+          ),
+        );
+
+        const [plugin] = gherkinPlugin({
+          features: ["src/**/*.feature", ".drafts/*.feature"],
+        });
+        const error = await captureAsync(() => plugin.config({ root }));
+
+        expect(error.code).toBe("invalid_tag_name");
+        expect(error.message).toContain("at .drafts/d.feature:3:3");
       } finally {
         await rm(root, { force: true, recursive: true });
       }
@@ -864,6 +1074,25 @@ describe("gherkinPlugin", () => {
           ...configDefaults.exclude,
           "features/a.wip.feature",
         ]);
+      });
+    });
+
+    describe("transform", () => {
+      test("should compile an excluded feature file unchecked, as the startup checks skip it", async () => {
+        const root = await createTree({
+          "drafts/draft.feature": source,
+          "src/a.feature": "Feature: a\n",
+        });
+        const [plugin] = gherkinPlugin({ exclude: ["drafts/**"] });
+
+        await plugin.config({ root });
+        plugin.configResolved({ root });
+
+        const result = plugin.transform(source, join(root, "drafts", "draft.feature"));
+
+        expect(extractModel(result?.code as string)).toEqual(
+          buildFeatureModel(source, "drafts/draft.feature"),
+        );
       });
     });
 

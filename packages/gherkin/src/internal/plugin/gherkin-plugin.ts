@@ -1,14 +1,18 @@
+import { realpath } from "node:fs/promises";
 import { relative, resolve } from "node:path";
 import type { Plugin } from "vite";
 import { createFilter, normalizePath } from "vite";
 import { GherkinError } from "../../errors/GherkinError.js";
 import type { GherkinSettings } from "../../types/gherkin-settings.js";
+import { listFeatureFiles } from "../features/list-feature-files.js";
 import { buildFeatureModel } from "../model/build-feature-model.js";
 import { assertFeaturesCollected } from "./assert-features-collected.js";
 import { assertFeaturesCovered } from "./assert-features-covered.js";
 import { assertStepModuleLowered } from "./assert-step-module-lowered.js";
 import { cleanId } from "./clean-id.js";
+import { createFeatureFilter } from "./create-feature-filter.js";
 import { emitFeatureModule } from "./emit-feature-module.js";
+import { fromRealRoot } from "./from-real-root.js";
 import { escapeGlob } from "./glob-syntax.js";
 import { normalizeStepPatterns } from "./normalize-step-patterns.js";
 import type { ExcludedFeatures } from "./resolve-excluded-features.js";
@@ -98,16 +102,22 @@ export const gherkinPlugin = (settings?: GherkinSettings): GherkinVitePlugins =>
   // never the root (pinned: the relative test.dir child in
   // src/e2e/meta-exclude.test.ts).
   const resolveMatchDirectory = (): string => resolve(vitestDir || root);
-  // Rebuilt from the resolved root below — createFilter anchors a relative
-  // pattern at the root it was handed, so the cwd default would mis-anchor
-  // every step pattern under a configured root.
+  // Both rebuilt from the resolved root below — createFilter anchors a
+  // relative pattern at the root it was handed, so the cwd default would
+  // mis-anchor every step and feature pattern under a configured root.
   let isStepModule = createFilter(steps, [], { resolve: root });
+  let isFeatureCovered = createFeatureFilter({ features, root });
   // Resolved ONCE, by the config hook, which vite runs before every other
-  // hook: the tag scan, the test.exclude write and buildStart's guards all
-  // read this one set, so what vitest never collects and what no guard
-  // reports cannot disagree.
+  // hook: the tag scan, the test.exclude write, buildStart's guards and the
+  // transform check all read this one set, so what vitest never collects and
+  // what no guard reports cannot disagree.
   let excluded: ExcludedFeatures = { files: [], unmatchedLiterals: [] };
   const isIncluded = (file: string): boolean => excluded.files.includes(file) === false;
+  // vite hands the transform hook a file's real path, so under a root reached
+  // through a symbolic link every feature file would sit outside the root; the
+  // config hook records the root's real path to name them under the root
+  // again (pinned: the linked-root child in src/e2e/meta-walk-reach.test.ts).
+  let rootPaths = { realRoot: root, root };
 
   return [
     {
@@ -118,10 +128,11 @@ export const gherkinPlugin = (settings?: GherkinSettings): GherkinVitePlugins =>
 
       // Runs at config resolution, before any collection: the emitted tests
       // carry vitest tags, and vitest's strictTags (default true, kept) fails
-      // collection on any UNDECLARED tag — so the union of every feature
-      // file's tags is injected into `test.tags` here, or a file carrying one
-      // missed tag fails collection and none of its scenarios run. The
-      // `exclude` setting is resolved to feature files here too.
+      // collection on any UNDECLARED tag — so the union of the tags of every
+      // non-excluded feature file `features` covers in the walk or lists is
+      // injected into `test.tags` here, or a file carrying one missed tag
+      // fails collection and none of its scenarios run. The `exclude` setting
+      // is resolved to feature files here too.
       // ⚠ Computed ONCE at config time: a tag newly added to a .feature
       // mid-watch is undeclared until vitest restarts — strictTags then fails
       // collection LOUDLY (that is strictTags working, never a silent skip) —
@@ -131,15 +142,18 @@ export const gherkinPlugin = (settings?: GherkinSettings): GherkinVitePlugins =>
         // The hook runs before configResolved, so the root is derived the way
         // vitest derives it: test.root, else vite's root, else the cwd.
         const configRoot = resolve(config.test?.root || config.root || ".");
-        const files = await walkFeatureFiles(configRoot);
+        const walked = await walkFeatureFiles(configRoot);
 
-        excluded = resolveExcludedFeatures({ exclude, files, root: configRoot });
+        rootPaths = { realRoot: await realpath(configRoot), root: configRoot };
+
+        excluded = resolveExcludedFeatures({ exclude, files: walked, root: configRoot });
 
         const tags = await scanTagDeclarations({
           declared: (config.test?.tags ?? []).map((tag) => tag.name),
           features,
-          files: files.filter(isIncluded),
+          listed: listFeatureFiles({ cwd: configRoot, features }).filter(isIncluded),
           root: configRoot,
+          walked: walked.filter(isIncluded),
         });
 
         return { test: { tags } };
@@ -157,6 +171,7 @@ export const gherkinPlugin = (settings?: GherkinSettings): GherkinVitePlugins =>
         // src/e2e/meta-exclude.test.ts).
         vitestDir = config.test?.dir;
         isStepModule = createFilter(steps, [], { resolve: root });
+        isFeatureCovered = createFeatureFilter({ features, root });
       },
 
       // Reads the project config vitest resolved, a CLI `--dir` included, and
@@ -223,19 +238,43 @@ export const gherkinPlugin = (settings?: GherkinSettings): GherkinVitePlugins =>
       },
 
       transform: (code: string, id: string): GherkinTransformResult | null => {
-        const file = cleanId(id);
+        const file = fromRealRoot({ ...rootPaths, file: cleanId(id) });
 
-        if (file.endsWith(".feature")) {
-          return {
-            code: emitFeatureModule({
-              model: buildFeatureModel(code, toRootUri(root, file), tagFilter),
-              stepPatterns: normalizeStepPatterns(steps),
-            }),
-            map: null,
-          };
+        if (file.endsWith(".feature") === false) {
+          return null;
         }
 
-        return null;
+        const uri = toRootUri(root, file);
+
+        // An excluded file compiles unchecked, as the startup checks skip it
+        // (pinned: gherkin-plugin.test.ts). A file under a symbolically linked
+        // directory arrives by its target's real path (pinned:
+        // src/e2e/meta-walk-reach.test.ts).
+        if (isIncluded(file) && isFeatureCovered(file) === false) {
+          throw new GherkinError(
+            [
+              `Feature file ${uri} runs under vitest, but no configured \`features\` pattern covers it (feature_not_included).`,
+              "Configured patterns:",
+              ...features.map((pattern) => `  ${pattern}`),
+              `Add ${uri} to \`features\`, or narrow \`test.include\` so vitest does not run it.`,
+            ].join("\n"),
+            {
+              code: "feature_not_included",
+              details:
+                "vitest compiles this .feature file to run it, but it matches none of the configured `features` patterns, so the tag scan does not declare its tags and `gherkin/no-unreached-step`, given the same `features`, does not read its steps. Add its path to `features`, or narrow `test.include` so vitest does not run it. `exclude` names only the feature files the startup walk finds, so it cannot take out a file under a dot-named directory, `node_modules`, `dist`, `coverage`, a symbolic link or outside the root.",
+              data: { features, orphans: [uri], root },
+              file: uri,
+            },
+          );
+        }
+
+        return {
+          code: emitFeatureModule({
+            model: buildFeatureModel(code, uri, tagFilter),
+            stepPatterns: normalizeStepPatterns(steps),
+          }),
+          map: null,
+        };
       },
     },
     {

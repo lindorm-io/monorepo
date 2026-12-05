@@ -1,10 +1,16 @@
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 
-const SKIPPED_DIRECTORIES = new Set(["node_modules", "dist", "coverage"]);
+// Named by hand in README.md, the `exclude` JSDoc and the feature_not_included
+// details (pinned: glob-syntax.test.ts, gherkin-plugin.test.ts).
+export const SKIPPED_DIRECTORIES: ReadonlySet<string> = new Set([
+  "node_modules",
+  "dist",
+  "coverage",
+]);
 
 // Skips every dot-named directory, dependency trees, build output and coverage reports.
-const isSkippedDirectory = (name: string): boolean =>
+export const isSkippedDirectory = (name: string): boolean =>
   name.startsWith(".") || SKIPPED_DIRECTORIES.has(name);
 
 /**

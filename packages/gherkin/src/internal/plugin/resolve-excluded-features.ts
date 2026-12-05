@@ -15,8 +15,8 @@ export type ExcludedFeatures = {
 };
 
 /**
- * `resolve: root` anchors each pattern the way assert-features-covered.ts
- * anchors `features`.
+ * `resolve: root` anchors each relative pattern at the root, save a `**`-led
+ * one, which vite's createFilter leaves unanchored.
  */
 export const resolveExcludedFeatures = ({
   exclude,

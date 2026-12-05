@@ -1,8 +1,8 @@
 import type { Stats } from "node:fs";
 import { statSync } from "node:fs";
 import { isUndefined } from "@lindorm/is";
-import type { ListFeatureFilesOptions } from "./list-feature-files.js";
-import { listFeatureFiles } from "./list-feature-files.js";
+import type { ListFeatureFilesOptions } from "../features/list-feature-files.js";
+import { listFeatureFiles } from "../features/list-feature-files.js";
 import { readStepTexts } from "./read-step-texts.js";
 
 type CompiledFeature = {

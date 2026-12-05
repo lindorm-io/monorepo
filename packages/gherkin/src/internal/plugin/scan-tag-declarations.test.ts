@@ -1,6 +1,6 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { captureAsync } from "../../__fixtures__/test-helpers.js";
 import { scanTagDeclarations } from "./scan-tag-declarations.js";
@@ -61,8 +61,9 @@ describe("scanTagDeclarations", () => {
       scanTagDeclarations({
         declared: [],
         features: ["src/**/*.feature"],
-        files: await walkFeatureFiles(root),
+        listed: [],
         root,
+        walked: await walkFeatureFiles(root),
       }),
     ).resolves.toEqual([{ name: "lane" }, { name: "smoke" }, { name: "slow" }]);
   });
@@ -72,8 +73,9 @@ describe("scanTagDeclarations", () => {
       scanTagDeclarations({
         declared: ["lane", "unrelated"],
         features: ["src/**/*.feature"],
-        files: await walkFeatureFiles(root),
+        listed: [],
         root,
+        walked: await walkFeatureFiles(root),
       }),
     ).resolves.toEqual([{ name: "smoke" }, { name: "slow" }]);
   });
@@ -83,8 +85,9 @@ describe("scanTagDeclarations", () => {
       await scanTagDeclarations({
         declared: [],
         features: ["src/**/*.feature"],
-        files: await walkFeatureFiles(root),
+        listed: [],
         root,
+        walked: await walkFeatureFiles(root),
       })
     ).map((tag) => tag.name);
 
@@ -96,8 +99,9 @@ describe("scanTagDeclarations", () => {
       scanTagDeclarations({
         declared: [],
         features: ["outside/none/*.feature"],
-        files: await walkFeatureFiles(root),
+        listed: [],
         root,
+        walked: await walkFeatureFiles(root),
       }),
     ).resolves.toEqual([]);
   });
@@ -121,13 +125,14 @@ describe("scanTagDeclarations", () => {
     );
 
     try {
-      const files = await walkFeatureFiles(root);
+      const walked = await walkFeatureFiles(root);
       const error = await captureAsync(() =>
         scanTagDeclarations({
           declared: [],
           features: ["src/**/*.feature"],
-          files,
+          listed: [],
           root,
+          walked,
         }),
       );
 
@@ -137,6 +142,100 @@ describe("scanTagDeclarations", () => {
       expect(error.message).toContain("at src/invalid-name.feature:3:3");
     } finally {
       await rm(invalid, { force: true });
+    }
+  });
+
+  test("should declare the tags of a listed file outside the walk", async () => {
+    const draft = join(root, ".drafts", "d.feature");
+
+    await mkdir(dirname(draft), { recursive: true });
+    await writeFile(
+      draft,
+      ["@draft", "Feature: d", "", "  Scenario: s", "    Given a step"].join("\n"),
+    );
+
+    try {
+      await expect(
+        scanTagDeclarations({
+          declared: [],
+          features: ["src/**/*.feature", ".drafts/*.feature"],
+          listed: [draft],
+          root,
+          walked: await walkFeatureFiles(root),
+        }),
+      ).resolves.toEqual([
+        { name: "lane" },
+        { name: "smoke" },
+        { name: "slow" },
+        { name: "draft" },
+      ]);
+    } finally {
+      await rm(dirname(draft), { force: true, recursive: true });
+    }
+  });
+
+  test("should reject an illegal tag name in a listed file outside the walk, anchored to its root-relative path", async () => {
+    const draft = join(root, ".drafts", "d.feature");
+
+    await mkdir(dirname(draft), { recursive: true });
+    await writeFile(
+      draft,
+      ["Feature: d", "", "  @issue(1234)", "  Scenario: s", "    Given a step"].join(
+        "\n",
+      ),
+    );
+
+    try {
+      const walked = await walkFeatureFiles(root);
+      const error = await captureAsync(() =>
+        scanTagDeclarations({
+          declared: [],
+          features: ["src/**/*.feature", ".drafts/*.feature"],
+          listed: [draft],
+          root,
+          walked,
+        }),
+      );
+
+      expect(error.code).toBe("invalid_tag_name");
+      expect(error.message).toContain("  @issue(1234)");
+      expect(error.message).toContain("at .drafts/d.feature:3:3");
+    } finally {
+      await rm(dirname(draft), { force: true, recursive: true });
+    }
+  });
+
+  test("should report the first listed file in code-unit order when several carry an illegal tag name", async () => {
+    // Code-unit order puts `B` before `a`; locale collation would not.
+    const lower = join(root, ".drafts", "a.feature");
+    const upper = join(root, ".drafts", "B.feature");
+    const invalid = [
+      "@issue(1234)",
+      "Feature: d",
+      "",
+      "  Scenario: s",
+      "    Given a step",
+    ];
+
+    await mkdir(dirname(lower), { recursive: true });
+    await writeFile(lower, invalid.join("\n"));
+    await writeFile(upper, invalid.join("\n"));
+
+    try {
+      const error = await captureAsync(() =>
+        scanTagDeclarations({
+          declared: [],
+          features: [".drafts/*.feature"],
+          listed: [lower, upper],
+          root,
+          walked: [],
+        }),
+      );
+
+      expect(error.code).toBe("invalid_tag_name");
+      expect(error.message).toContain("at .drafts/B.feature:1:1");
+    } finally {
+      await rm(dirname(lower), { force: true, recursive: true });
     }
   });
 
@@ -156,14 +255,15 @@ describe("scanTagDeclarations", () => {
     );
 
     try {
-      const files = (await walkFeatureFiles(root)).filter((file) => file !== parked);
+      const walked = (await walkFeatureFiles(root)).filter((file) => file !== parked);
 
       await expect(
         scanTagDeclarations({
           declared: [],
           features: ["src/**/*.feature"],
-          files,
+          listed: [],
           root,
+          walked,
         }),
       ).resolves.toEqual([{ name: "lane" }, { name: "smoke" }, { name: "slow" }]);
     } finally {

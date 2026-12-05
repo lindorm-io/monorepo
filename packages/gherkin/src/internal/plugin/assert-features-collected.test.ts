@@ -194,6 +194,23 @@ describe("assertFeaturesCollected", () => {
     ]);
   });
 
+  test("should read a `**`-led `features` pattern from the root, as the coverage check does", () => {
+    const error = capture(() =>
+      assertFeaturesCollected({
+        features: ["**/../src/**/*.feature"],
+        files: [`${ROOT}/src/a.feature`],
+        include: ["other/*.feature"],
+        matchDirectory: ROOT,
+        root: ROOT,
+      }),
+    );
+
+    expect(error.code).toBe("feature_not_collected");
+    expect(error.data.uncollected).toEqual([
+      { pattern: "**/../src/**/*.feature", uri: "src/a.feature" },
+    ]);
+  });
+
   test("should substitute vitest's default include when none was configured", () => {
     // Absent include = vitest's own default test globs, which can never match
     // a `.feature` path — and the error must name the list vitest uses.

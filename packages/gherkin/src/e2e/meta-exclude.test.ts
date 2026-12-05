@@ -241,6 +241,10 @@ describe("meta-suite: exclude", () => {
       expect(result.summary.tests).toBe("1 passed (1)");
     });
 
+    test("should raise no feature_not_included for the excluded file", () => {
+      expect(result.output).not.toContain("feature_not_included");
+    });
+
     test("should raise no tag error for the excluded file's tag, which the tag scan never declares", () => {
       expect(result.output).not.toContain('cannot apply "wip" tag');
       expect(result.output).not.toContain('The tag "wip" is not defined');
@@ -264,6 +268,10 @@ describe("meta-suite: exclude", () => {
       expect(result.output).not.toContain("exclude_unmatched");
       expect(result.summary.tests).toBe("1 passed (1)");
     });
+
+    test("should raise no feature_not_included for the excluded file", () => {
+      expect(result.output).not.toContain("feature_not_included");
+    });
   });
 
   describe("a --dir on the command line with test.include reaching an excluded feature file outside it", () => {
@@ -282,6 +290,10 @@ describe("meta-suite: exclude", () => {
       expect(result.output).not.toContain("drafts/draft.feature");
       expect(result.summary.tests).toBe("1 passed (1)");
     });
+
+    test("should raise no feature_not_included for the excluded file", () => {
+      expect(result.output).not.toContain("feature_not_included");
+    });
   });
 
   describe("no vitest dir, with test.include reaching an excluded feature file beside the collected one", () => {
@@ -294,6 +306,10 @@ describe("meta-suite: exclude", () => {
     test("should never collect the excluded file — vitest matches test.exclude relative to the root", () => {
       expect(result.output).not.toContain("drafts/draft.feature");
       expect(result.summary.tests).toBe("1 passed (1)");
+    });
+
+    test("should raise no feature_not_included for the excluded file", () => {
+      expect(result.output).not.toContain("feature_not_included");
     });
   });
 

@@ -1,3 +1,9 @@
 # tsc-lowering test temp output — cleaned in afterAll, but a hard-killed run
 # must not leave an orphan headed for a commit
 meta-fixtures/tsc-lowering/.out-*
+
+# Symbolic links src/e2e/meta-walk-reach.test.ts plants and removes — a
+# hard-killed run must not leave one headed for a commit
+meta-fixtures/walk-reach/linked
+meta-fixtures/walk-reach/features/linked.feature
+meta-fixtures/walk-reach-linked-root

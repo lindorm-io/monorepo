@@ -16,6 +16,26 @@ exports[`gherkinPlugin > exclude > buildStart > should stop with exclude_unmatch
 }
 `;
 
+exports[`gherkinPlugin > transform > should refuse with feature_not_included a feature file no \`features\` pattern covers, named root-relative 1`] = `
+{
+  "code": "feature_not_included",
+  "data": {
+    "features": [
+      "src/**/*.feature",
+    ],
+    "orphans": [
+      ".drafts/d.feature",
+    ],
+    "root": "/repo/pkg",
+  },
+  "details": "vitest compiles this .feature file to run it, but it matches none of the configured \`features\` patterns, so the tag scan does not declare its tags and \`gherkin/no-unreached-step\`, given the same \`features\`, does not read its steps. Add its path to \`features\`, or narrow \`test.include\` so vitest does not run it. \`exclude\` names only the feature files the startup walk finds, so it cannot take out a file under a dot-named directory, \`node_modules\`, \`dist\`, \`coverage\`, a symbolic link or outside the root.",
+  "message": "Feature file .drafts/d.feature runs under vitest, but no configured \`features\` pattern covers it (feature_not_included).
+Configured patterns:
+  src/**/*.feature
+Add .drafts/d.feature to \`features\`, or narrow \`test.include\` so vitest does not run it.",
+}
+`;
+
 exports[`gherkinPlugin > transform > should transform a feature id and carry no source map 1`] = `
 "import { runFeature } from "@lindorm/gherkin/runtime";
 

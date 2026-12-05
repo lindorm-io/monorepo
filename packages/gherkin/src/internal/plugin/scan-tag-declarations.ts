@@ -1,8 +1,8 @@
 import { readFile } from "node:fs/promises";
-import { createFilter } from "vite";
 import { assertTagNames } from "../model/assert-tag-names.js";
 import { toVitestTags } from "../model/to-vitest-tags.js";
 import { collectFeatureTags } from "./collect-feature-tags.js";
+import { createFeatureFilter } from "./create-feature-filter.js";
 import { toRootUri } from "./to-root-uri.js";
 
 /** The minimal vitest TestTagDefinition shape the scan produces. */
@@ -17,9 +17,11 @@ export type ScanTagDeclarationsOptions = {
    */
   declared: Array<string>;
   features: Array<string>;
-  /** The config hook's walk with the excluded files removed (gherkin-plugin.ts). */
-  files: Array<string>;
+  /** listFeatureFiles for `features` from the root, excluded files removed (gherkin-plugin.ts). */
+  listed: Array<string>;
   root: string;
+  /** The config hook's walk, excluded files removed (gherkin-plugin.ts). */
+  walked: Array<string>;
 };
 
 /**
@@ -27,25 +29,26 @@ export type ScanTagDeclarationsOptions = {
  * declarations for `test.tags`. Mandatory, not an optimization: vitest's
  * strictTags (default true, kept) fails collection on any UNDECLARED tag a
  * registered test carries — a file carrying one missed tag fails collection
- * and none of its scenarios run (pinned: meta-tags.test.ts). Filters like
- * assert-features-covered.ts, on the cadence-INDEPENDENT `features` list, so
- * a lane-excluded file's tags are still declared; a file the `exclude`
- * setting removed is never read.
+ * and none of its scenarios run (pinned: meta-tags.test.ts). Reads the walked
+ * files the cadence-INDEPENDENT `features` list covers, so a lane-excluded
+ * file's tags are still declared, and every file the lint rule's listing of
+ * `features` returns, wherever it sits; a file the `exclude` setting removed
+ * is never read.
  */
 export const scanTagDeclarations = async ({
   declared,
   features,
-  files,
+  listed,
   root,
+  walked,
 }: ScanTagDeclarationsOptions): Promise<Array<GherkinTagDeclaration>> => {
-  const filter = createFilter(features, [], { resolve: root });
+  const isCovered = createFeatureFilter({ features, root });
+  // Walk order, then the listing in code-unit order: the first illegal tag
+  // name read is the one reported.
+  const files = new Set([...walked.filter(isCovered), ...[...listed].sort()]);
   const names = new Set<string>();
 
   for (const file of files) {
-    if (filter(file) === false) {
-      continue;
-    }
-
     const tags = collectFeatureTags(await readFile(file, "utf8"));
 
     // Anchored HERE or nowhere: an illegal vitest tag name kills the run at

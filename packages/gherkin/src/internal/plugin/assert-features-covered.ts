@@ -1,5 +1,5 @@
-import { createFilter } from "vite";
 import { GherkinError } from "../../errors/GherkinError.js";
+import { createFeatureFilter } from "./create-feature-filter.js";
 import { toRootUri } from "./to-root-uri.js";
 
 export type AssertFeaturesCoveredOptions = {
@@ -26,11 +26,9 @@ export const assertFeaturesCovered = ({
   files,
   root,
 }: AssertFeaturesCoveredOptions): void => {
-  // resolve: root anchors the relative patterns to the project root, matching
-  // absolute paths beneath it (verified against vite 8's createFilter).
-  const filter = createFilter(features, [], { resolve: root });
+  const isCovered = createFeatureFilter({ features, root });
   const orphans = files
-    .filter((file) => filter(file) === false)
+    .filter((file) => isCovered(file) === false)
     .map((file) => toRootUri(root, file));
 
   if (orphans.length === 0) {

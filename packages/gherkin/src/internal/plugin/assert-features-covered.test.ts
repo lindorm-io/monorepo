@@ -28,6 +28,16 @@ describe("assertFeaturesCovered", () => {
     ).not.toThrow();
   });
 
+  test("should cover a walked feature file through a `**`-led glob holding `../`, as the rule lists it", () => {
+    expect(() =>
+      assertFeaturesCovered({
+        features: ["**/../src/**/*.feature"],
+        files: [`${ROOT}/src/a.feature`],
+        root: ROOT,
+      }),
+    ).not.toThrow();
+  });
+
   test("should throw feature_not_included for an uncovered feature file", () => {
     const error = capture(() =>
       assertFeaturesCovered({
