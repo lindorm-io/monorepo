@@ -28,7 +28,7 @@ exports[`gherkinPlugin > transform > should refuse with feature_not_included a f
     ],
     "root": "/repo/pkg",
   },
-  "details": "vitest compiles this .feature file to run it, but it matches none of the configured \`features\` patterns, so the tag scan does not declare its tags and \`gherkin/no-unreached-step\`, given the same \`features\`, does not read its steps. Add its path to \`features\`, or narrow \`test.include\` so vitest does not run it. \`exclude\` names only the feature files the startup walk finds, so it cannot take out a file under a dot-named directory, \`node_modules\`, \`dist\`, \`coverage\`, a symbolic link or outside the root.",
+  "details": "vitest compiles this .feature file to run it, but the configured \`features\` patterns do not list it, so the tag scan does not declare its tags and \`gherkin/no-unreached-step\`, given the same \`features\`, does not read its steps. Add its path to \`features\`, \`/\`-separated and not dropped by a \`!\` pattern, or narrow \`test.include\` so vitest does not run it. \`exclude\` names only the feature files the startup walk finds, so it cannot take out a file under a dot-named directory, \`node_modules\`, \`dist\`, \`coverage\`, a symbolic link or outside the root.",
   "message": "Feature file .drafts/d.feature runs under vitest, but no configured \`features\` pattern covers it (feature_not_included).
 Configured patterns:
   src/**/*.feature

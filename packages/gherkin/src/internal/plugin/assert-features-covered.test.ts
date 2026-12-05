@@ -5,34 +5,17 @@ import { assertFeaturesCovered } from "./assert-features-covered.js";
 const ROOT = "/repo/pkg";
 
 describe("assertFeaturesCovered", () => {
-  test("should stay silent when every feature file matches a pattern", () => {
+  test("should stay silent when the listing holds every feature file", () => {
+    const files = [
+      `${ROOT}/src/features/a.feature`,
+      `${ROOT}/src/features/b.integration.feature`,
+    ];
+
     expect(() =>
       assertFeaturesCovered({
         features: ["src/**/*.feature"],
-        files: [
-          `${ROOT}/src/features/a.feature`,
-          `${ROOT}/src/features/b.integration.feature`,
-        ],
-        root: ROOT,
-      }),
-    ).not.toThrow();
-  });
-
-  test("should stay silent when a file matches only the second of several patterns", () => {
-    expect(() =>
-      assertFeaturesCovered({
-        features: ["never/*.feature", "src/features/*.feature"],
-        files: [`${ROOT}/src/features/a.feature`],
-        root: ROOT,
-      }),
-    ).not.toThrow();
-  });
-
-  test("should cover a walked feature file through a `**`-led glob holding `../`, as the rule lists it", () => {
-    expect(() =>
-      assertFeaturesCovered({
-        features: ["**/../src/**/*.feature"],
-        files: [`${ROOT}/src/a.feature`],
+        files,
+        listed: new Set(files),
         root: ROOT,
       }),
     ).not.toThrow();
@@ -43,6 +26,7 @@ describe("assertFeaturesCovered", () => {
       assertFeaturesCovered({
         features: ["src/**/*.feature"],
         files: [`${ROOT}/src/features/a.feature`, `${ROOT}/stray/orphan.feature`],
+        listed: new Set([`${ROOT}/src/features/a.feature`]),
         root: ROOT,
       }),
     );
@@ -56,6 +40,20 @@ describe("assertFeaturesCovered", () => {
     expect(error.data.root).toBe(ROOT);
   });
 
+  test("should judge membership by the listing it is handed alone", () => {
+    const error = capture(() =>
+      assertFeaturesCovered({
+        features: ["src/**/*.feature"],
+        files: [`${ROOT}/src/a.feature`],
+        listed: new Set(),
+        root: ROOT,
+      }),
+    );
+
+    expect(error.code).toBe("feature_not_included");
+    expect(error.data.orphans).toEqual(["src/a.feature"]);
+  });
+
   test("should name every uncovered file, sorted", () => {
     // `files` arrives sorted from the buildStart walk (walk-feature-files.ts);
     // the orphans list preserves that order.
@@ -63,6 +61,7 @@ describe("assertFeaturesCovered", () => {
       assertFeaturesCovered({
         features: ["src/**/*.feature"],
         files: [`${ROOT}/second.feature`, `${ROOT}/stray/orphan.feature`],
+        listed: new Set(),
         root: ROOT,
       }),
     );

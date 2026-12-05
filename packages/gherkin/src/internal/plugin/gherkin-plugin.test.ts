@@ -1,20 +1,24 @@
 import { isString } from "@lindorm/is";
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { parseAst } from "vite";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { configDefaults } from "vitest/config";
 import {
   capture,
   captureAsync,
+  createTree,
   errorShape,
   listDocumentedSkippedDirectories,
 } from "../../__fixtures__/test-helpers.js";
+import { listFeatureFiles } from "../features/list-feature-files.js";
 import { buildFeatureModel } from "../model/build-feature-model.js";
 import type { GherkinVitePlugin } from "./gherkin-plugin.js";
 import { gherkinPlugin } from "./gherkin-plugin.js";
 import { SKIPPED_DIRECTORIES } from "./walk-feature-files.js";
+
+vi.mock("../features/list-feature-files.js", { spy: true });
 
 const MODEL_PREFIX = "const model = ";
 
@@ -53,6 +57,21 @@ const source = [
 ].join("\n");
 
 describe("gherkinPlugin", () => {
+  const roots: Array<string> = [];
+
+  const plantTree = async (files: Record<string, string>): Promise<string> => {
+    const root = await createTree(files);
+    roots.push(root);
+
+    return root;
+  };
+
+  afterEach(async () => {
+    for (const root of roots.splice(0)) {
+      await rm(root, { force: true, recursive: true });
+    }
+  });
+
   test("should identify itself and run before other transforms", () => {
     const [plugin] = gherkinPlugin();
 
@@ -83,11 +102,12 @@ describe("gherkinPlugin", () => {
       expect(plugin.transform("export {};", "/repo/src/a.ts?path=b.feature")).toBeNull();
     });
 
-    test("should transform a feature id and carry no source map", () => {
+    test("should transform a feature id and carry no source map", async () => {
+      const root = await plantTree({ "src/features/a.feature": source });
       const [plugin] = gherkinPlugin();
-      plugin.configResolved({ root: "/repo/pkg" });
+      plugin.configResolved({ root });
 
-      const result = plugin.transform(source, "/repo/pkg/src/features/a.feature");
+      const result = plugin.transform(source, join(root, "src", "features", "a.feature"));
 
       expect(result).not.toBeNull();
       // §4: lines travel inside the model; a map would point at generated code.
@@ -95,12 +115,16 @@ describe("gherkinPlugin", () => {
       expect(result?.code).toMatchSnapshot();
     });
 
-    test("should strip a query suffix from the id before extension check and uri", () => {
+    test("should strip a query suffix from the id before extension check and uri", async () => {
+      const root = await plantTree({ "src/features/a.feature": source });
       const [plugin] = gherkinPlugin();
-      plugin.configResolved({ root: "/repo/pkg" });
+      plugin.configResolved({ root });
 
-      const plain = plugin.transform(source, "/repo/pkg/src/features/a.feature");
-      const queried = plugin.transform(source, "/repo/pkg/src/features/a.feature?v=abc");
+      const plain = plugin.transform(source, join(root, "src", "features", "a.feature"));
+      const queried = plugin.transform(
+        source,
+        `${join(root, "src", "features", "a.feature")}?v=abc`,
+      );
 
       expect(queried?.code).toBe(plain?.code);
       expect(extractModel(queried?.code as string)).toEqual(
@@ -108,11 +132,12 @@ describe("gherkinPlugin", () => {
       );
     });
 
-    test("should compute the uri relative to the resolved root", () => {
+    test("should compute the uri relative to the resolved root", async () => {
+      const root = await plantTree({ "src/features/a.feature": source });
       const [plugin] = gherkinPlugin();
-      plugin.configResolved({ root: "/repo/pkg" });
+      plugin.configResolved({ root });
 
-      const result = plugin.transform(source, "/repo/pkg/src/features/a.feature");
+      const result = plugin.transform(source, join(root, "src", "features", "a.feature"));
 
       expect(extractModel(result?.code as string)).toEqual(
         buildFeatureModel(source, "src/features/a.feature"),
@@ -184,24 +209,32 @@ describe("gherkinPlugin", () => {
       expect(error.data.orphans).toEqual([".drafts/d.feature"]);
     });
 
-    test("should compile a feature file outside the walk that a `features` pattern names", () => {
+    test("should compile a feature file outside the walk that `features` lists", async () => {
+      const parent = await plantTree({
+        "pkg/src/a.feature": source,
+        "shared/x.feature": source,
+      });
       const [plugin] = gherkinPlugin({
         features: ["src/**/*.feature", "../shared/x.feature"],
       });
-      plugin.configResolved({ root: "/repo/pkg" });
+      plugin.configResolved({ root: join(parent, "pkg") });
 
-      const result = plugin.transform(source, "/repo/shared/x.feature");
+      const result = plugin.transform(source, join(parent, "shared", "x.feature"));
 
       expect(extractModel(result?.code as string)).toEqual(
         buildFeatureModel(source, "../shared/x.feature"),
       );
     });
 
-    test("should refuse a feature file above the root under `**/*.feature` — a `**`-led pattern starts at the root", () => {
+    test("should refuse a feature file above the root under `**/*.feature` — a `**`-led pattern starts at the root", async () => {
+      const parent = await plantTree({
+        "pkg/src/a.feature": source,
+        "x.feature": source,
+      });
       const [plugin] = gherkinPlugin({ features: ["**/*.feature"] });
-      plugin.configResolved({ root: "/repo/pkg" });
+      plugin.configResolved({ root: join(parent, "pkg") });
 
-      const error = capture(() => plugin.transform(source, "/repo/x.feature"));
+      const error = capture(() => plugin.transform(source, join(parent, "x.feature")));
 
       expect(error.code).toBe("feature_not_included");
       expect(error.data.orphans).toEqual(["../x.feature"]);
@@ -270,41 +303,114 @@ describe("gherkinPlugin", () => {
       }
     });
 
-    test("should emit byte-identical output for identical input", () => {
-      const [plugin] = gherkinPlugin();
-      plugin.configResolved({ root: "/repo/pkg" });
+    test("should refuse at compile time a feature file outside the walk that only vite's reading of a `\\` glob matched", async () => {
+      const root = await plantTree({ ".drafts/d.feature": source });
+      const [plugin] = gherkinPlugin({ features: [".drafts\\*.feature"] });
+      plugin.configResolved({ root });
 
-      const first = plugin.transform(source, "/repo/pkg/src/a.feature");
-      const second = plugin.transform(source, "/repo/pkg/src/a.feature");
+      const error = capture(() =>
+        plugin.transform(source, join(root, ".drafts", "d.feature")),
+      );
+
+      expect(error.code).toBe("feature_not_included");
+      expect(error.data.orphans).toEqual([".drafts/d.feature"]);
+    });
+
+    test("should refuse every feature file under `features: []` — it lists none", async () => {
+      const root = await plantTree({ "src/a.feature": source });
+      const [plugin] = gherkinPlugin({ features: [] });
+      plugin.configResolved({ root });
+
+      const error = capture(() =>
+        plugin.transform(source, join(root, "src", "a.feature")),
+      );
+
+      expect(error.code).toBe("feature_not_included");
+      expect(error.data.orphans).toEqual(["src/a.feature"]);
+    });
+
+    test("should list once more before refusing — a feature file created after buildStart that `features` lists compiles", async () => {
+      const root = await plantTree({ "src/a.feature": source });
+      const [plugin] = gherkinPlugin();
+      plugin.configResolved({ root, test: { include: ["src/**/*.feature"] } });
+
+      await plugin.buildStart();
+      await writeFile(join(root, "src", "late.feature"), source);
+
+      const result = plugin.transform(source, join(root, "src", "late.feature"));
+
+      expect(extractModel(result?.code as string)).toEqual(
+        buildFeatureModel(source, "src/late.feature"),
+      );
+    });
+
+    test("should list `features` once in the config hook and once in buildStart, and not again for a compiled file the listing holds", async () => {
+      const root = await plantTree({ "src/a.feature": source });
+      const [plugin] = gherkinPlugin();
+
+      vi.mocked(listFeatureFiles).mockClear();
+
+      await plugin.config({ root });
+      plugin.configResolved({ root, test: { include: ["src/**/*.feature"] } });
+      await plugin.buildStart();
+      plugin.transform(source, join(root, "src", "a.feature"));
+
+      expect(listFeatureFiles).toHaveBeenCalledTimes(2);
+    });
+
+    test("should keep the listing a miss relists, so a feature file created after buildStart is listed once across its compiles", async () => {
+      const root = await plantTree({ "src/a.feature": source });
+      const [plugin] = gherkinPlugin();
+      plugin.configResolved({ root, test: { include: ["src/**/*.feature"] } });
+
+      await plugin.buildStart();
+      await writeFile(join(root, "src", "late.feature"), source);
+      vi.mocked(listFeatureFiles).mockClear();
+
+      plugin.transform(source, join(root, "src", "late.feature"));
+      plugin.transform(source, join(root, "src", "late.feature"));
+
+      expect(listFeatureFiles).toHaveBeenCalledTimes(1);
+    });
+
+    test("should emit byte-identical output for identical input", async () => {
+      const root = await plantTree({ "src/a.feature": source });
+      const [plugin] = gherkinPlugin();
+      plugin.configResolved({ root });
+
+      const first = plugin.transform(source, join(root, "src", "a.feature"));
+      const second = plugin.transform(source, join(root, "src", "a.feature"));
 
       expect(first?.code).toBe(second?.code);
     });
 
-    test("should embed default step patterns root-absolute", () => {
+    test("should embed default step patterns root-absolute", async () => {
+      const root = await plantTree({ "src/a.feature": source });
       const [plugin] = gherkinPlugin();
-      plugin.configResolved({ root: "/repo/pkg" });
+      plugin.configResolved({ root });
 
-      const result = plugin.transform(source, "/repo/pkg/src/a.feature");
+      const result = plugin.transform(source, join(root, "src", "a.feature"));
 
       expect(result?.code).toContain(
         'const stepModules = import.meta.glob(["/src/**/*.steps.ts"]);',
       );
     });
 
-    test("should embed configured step patterns root-absolute", () => {
+    test("should embed configured step patterns root-absolute", async () => {
+      const root = await plantTree({ "src/a.feature": source });
       const [plugin] = gherkinPlugin({
         steps: ["steps/**/*.steps.ts", "/abs/*.steps.ts"],
       });
-      plugin.configResolved({ root: "/repo/pkg" });
+      plugin.configResolved({ root });
 
-      const result = plugin.transform(source, "/repo/pkg/src/a.feature");
+      const result = plugin.transform(source, join(root, "src", "a.feature"));
 
       expect(result?.code).toContain(
         'const stepModules = import.meta.glob(["/steps/**/*.steps.ts","/abs/*.steps.ts"]);',
       );
     });
 
-    test("should emit a valid module and a lossless model for hostile feature content", () => {
+    test("should emit a valid module and a lossless model for hostile feature content", async () => {
       const hostileSource = [
         "Feature: hostile ${payload} `feature`",
         "",
@@ -313,10 +419,14 @@ describe("gherkinPlugin", () => {
         "    Then the step carries `${injection}` verbatim",
       ].join("\n");
 
+      const root = await plantTree({ "src/hostile.feature": hostileSource });
       const [plugin] = gherkinPlugin();
-      plugin.configResolved({ root: "/repo/pkg" });
+      plugin.configResolved({ root });
 
-      const result = plugin.transform(hostileSource, "/repo/pkg/src/hostile.feature");
+      const result = plugin.transform(
+        hostileSource,
+        join(root, "src", "hostile.feature"),
+      );
       const code = result?.code as string;
 
       expect(parseAst(code).type).toBe("Program");
@@ -338,10 +448,11 @@ describe("gherkinPlugin", () => {
         "      | evil      | ok   |",
       ].join("\n");
 
+      const root = await plantTree({ "src/proto.feature": protoSource });
       const [plugin] = gherkinPlugin();
-      plugin.configResolved({ root: "/repo/pkg" });
+      plugin.configResolved({ root });
 
-      const result = plugin.transform(protoSource, "/repo/pkg/src/proto.feature");
+      const result = plugin.transform(protoSource, join(root, "src", "proto.feature"));
       const code = result?.code as string;
 
       // rollup's real parser accepts the module...
@@ -383,10 +494,11 @@ describe("gherkinPlugin", () => {
         "    Then both payloads arrive as data",
       ].join("\n");
 
+      const root = await plantTree({ "src/args.feature": argumentSource });
       const [plugin] = gherkinPlugin();
-      plugin.configResolved({ root: "/repo/pkg" });
+      plugin.configResolved({ root });
 
-      const result = plugin.transform(argumentSource, "/repo/pkg/src/args.feature");
+      const result = plugin.transform(argumentSource, join(root, "src", "args.feature"));
       const code = result?.code as string;
 
       // rollup's real parser accepts the module — the DocString body is data
@@ -437,11 +549,12 @@ describe("gherkinPlugin", () => {
       '    Then the step saw "dropped"',
     ].join("\n");
 
-    test("should omit scenarios the settings tags expression excludes — they never become tests", () => {
+    test("should omit scenarios the settings tags expression excludes — they never become tests", async () => {
+      const root = await plantTree({ "src/tagged.feature": taggedSource });
       const [plugin] = gherkinPlugin({ tags: "not @slow" });
-      plugin.configResolved({ root: "/repo/pkg" });
+      plugin.configResolved({ root });
 
-      const result = plugin.transform(taggedSource, "/repo/pkg/src/tagged.feature");
+      const result = plugin.transform(taggedSource, join(root, "src", "tagged.feature"));
       const model = extractModel(result?.code as string) as {
         children: Array<{ name: string }>;
         expectedTests: number;
@@ -451,11 +564,12 @@ describe("gherkinPlugin", () => {
       expect(model.expectedTests).toBe(1);
     });
 
-    test("should emit the full model without a tags setting", () => {
+    test("should emit the full model without a tags setting", async () => {
+      const root = await plantTree({ "src/tagged.feature": taggedSource });
       const [plugin] = gherkinPlugin();
-      plugin.configResolved({ root: "/repo/pkg" });
+      plugin.configResolved({ root });
 
-      const result = plugin.transform(taggedSource, "/repo/pkg/src/tagged.feature");
+      const result = plugin.transform(taggedSource, join(root, "src", "tagged.feature"));
       const model = extractModel(result?.code as string) as {
         children: Array<{ name: string }>;
       };
@@ -519,7 +633,7 @@ describe("gherkinPlugin", () => {
         });
 
         await expect(plugin.config({ root })).resolves.toEqual({
-          test: { tags: [{ name: "lane" }, { name: "draft" }] },
+          test: { tags: [{ name: "draft" }, { name: "lane" }] },
         });
       } finally {
         await rm(root, { force: true, recursive: true });
@@ -550,6 +664,32 @@ describe("gherkinPlugin", () => {
       } finally {
         await rm(root, { force: true, recursive: true });
       }
+    });
+
+    test("should neither validate nor declare the tags of a walked feature file `features` does not list", async () => {
+      const root = await plantTree({
+        "src/a.feature": [
+          "Feature: a",
+          "",
+          "  @issue(1234)",
+          "  Scenario: s",
+          "    Given a step",
+        ].join("\n"),
+        "src/b.feature": [
+          "@kept",
+          "Feature: b",
+          "",
+          "  Scenario: s",
+          "    Given a step",
+        ].join("\n"),
+      });
+      const [plugin] = gherkinPlugin({
+        features: ["src\\**\\*.feature", "src/b.feature"],
+      });
+
+      await expect(plugin.config({ root })).resolves.toEqual({
+        test: { tags: [{ name: "kept" }] },
+      });
     });
 
     test("should default the scan root to the cwd — vite's own default root", async () => {
@@ -615,6 +755,39 @@ describe("gherkinPlugin", () => {
   });
 
   describe("buildStart", () => {
+    test.each([
+      [["src\\**\\*.feature"], ["src/a.feature", "src/main.feature"]],
+      [["src/main.feature|src/other.feature"], ["src/a.feature", "src/main.feature"]],
+      [[], ["src/a.feature", "src/main.feature"]],
+      [["src/**/*.feature", "!src/a.feature"], ["src/a.feature"]],
+    ])(
+      "should refuse with feature_not_included every walked feature file `features` does not list: %j",
+      async (features, orphans) => {
+        const root = await plantTree({
+          "src/a.feature": "Feature: a\n",
+          "src/main.feature": "Feature: main\n",
+        });
+        const [plugin] = gherkinPlugin({ features });
+        plugin.configResolved({ root, test: { include: ["src/**/*.feature"] } });
+
+        const error = await captureAsync(() => plugin.buildStart());
+
+        expect(error.code).toBe("feature_not_included");
+        expect(error.data.orphans).toEqual(orphans);
+      },
+    );
+
+    test("should pass a walked feature file only tinyglobby's reading lists", async () => {
+      const root = await plantTree({
+        "src/a.feature": "Feature: a\n",
+        "src/main.feature": "Feature: main\n",
+      });
+      const [plugin] = gherkinPlugin({ features: ["src/**/[!x]*.feature"] });
+      plugin.configResolved({ root, test: { include: ["src/**/*.feature"] } });
+
+      await expect(plugin.buildStart()).resolves.toBeUndefined();
+    });
+
     test("should resolve when every feature file is covered, and reject with feature_not_included when one is not", async () => {
       const root = await mkdtemp(join(tmpdir(), "gherkin-plugin-"));
 
@@ -760,26 +933,6 @@ describe("gherkinPlugin", () => {
   });
 
   describe("exclude", () => {
-    const roots: Array<string> = [];
-
-    const createTree = async (files: Record<string, string>): Promise<string> => {
-      const root = await mkdtemp(join(tmpdir(), "gherkin-plugin-exclude-"));
-      roots.push(root);
-
-      for (const [path, content] of Object.entries(files)) {
-        await mkdir(dirname(join(root, path)), { recursive: true });
-        await writeFile(join(root, path), content);
-      }
-
-      return root;
-    };
-
-    afterEach(async () => {
-      for (const root of roots.splice(0)) {
-        await rm(root, { force: true, recursive: true });
-      }
-    });
-
     /**
      * The hooks in vitest's order up to the `test.exclude` write — config,
      * configResolved, configureVitest — returning vitest's resolved list
@@ -805,7 +958,7 @@ describe("gherkinPlugin", () => {
 
     describe("config", () => {
       test("should leave an excluded file out of the tag scan — its tags are neither validated nor declared", async () => {
-        const root = await createTree({
+        const root = await plantTree({
           "src/a.feature": [
             "@kept",
             "Feature: a",
@@ -831,7 +984,7 @@ describe("gherkinPlugin", () => {
       });
 
       test("should defer a literal path matching no feature file to buildStart", async () => {
-        const root = await createTree({ "src/a.feature": "Feature: a\n" });
+        const root = await plantTree({ "src/a.feature": "Feature: a\n" });
         const [plugin] = gherkinPlugin({ exclude: ["src/missing.feature"] });
 
         await expect(plugin.config({ root })).resolves.toEqual({ test: { tags: [] } });
@@ -840,7 +993,7 @@ describe("gherkinPlugin", () => {
 
     describe("configureVitest", () => {
       test("should append the excluded feature files to vitest's resolved test.exclude — its defaults when the consumer sets none", async () => {
-        const root = await createTree({
+        const root = await plantTree({
           "src/a.feature": "Feature: a\n",
           "src/a.wip.feature": "Feature: a wip\n",
         });
@@ -853,7 +1006,7 @@ describe("gherkinPlugin", () => {
       });
 
       test("should append the excluded feature files to the consumer's own test.exclude", async () => {
-        const root = await createTree({
+        const root = await plantTree({
           "src/a.feature": "Feature: a\n",
           "src/a.wip.feature": "Feature: a wip\n",
         });
@@ -865,7 +1018,7 @@ describe("gherkinPlugin", () => {
       });
 
       test("should never write into the array vitest resolved — with no consumer list it is vitest's own default array", async () => {
-        const root = await createTree({ "src/a.wip.feature": "Feature: a wip\n" });
+        const root = await plantTree({ "src/a.wip.feature": "Feature: a wip\n" });
         const [plugin] = gherkinPlugin({ exclude: ["src/**/*.wip.feature"] });
         const resolved = ["**/node_modules/**", "**/.git/**"];
 
@@ -875,7 +1028,7 @@ describe("gherkinPlugin", () => {
       });
 
       test("should leave vitest's resolved test.exclude as it is when no feature file is excluded", async () => {
-        const root = await createTree({ "src/a.feature": "Feature: a\n" });
+        const root = await plantTree({ "src/a.feature": "Feature: a\n" });
         const [plugin] = gherkinPlugin({ exclude: ["src/**/*.wip.feature"] });
 
         await expect(resolveTestExclude(plugin, { root })).resolves.toEqual([
@@ -884,7 +1037,7 @@ describe("gherkinPlugin", () => {
       });
 
       test("should resolve a directory glob to the feature files beneath it, never a non-feature file", async () => {
-        const root = await createTree({
+        const root = await plantTree({
           "drafts/draft.feature": "Feature: draft\n",
           "drafts/draft.test.ts": "export {};\n",
           "drafts/nested/deeper.feature": "Feature: deeper\n",
@@ -900,7 +1053,7 @@ describe("gherkinPlugin", () => {
       });
 
       test("should match a pattern as written — a lane-suffixed file escapes a plain-suffix pattern", async () => {
-        const root = await createTree({
+        const root = await plantTree({
           "src/a.wip.feature": "Feature: a wip\n",
           "src/a.wip.integration.feature": "Feature: a wip integration\n",
           "src/a.wip.weekly.feature": "Feature: a wip weekly\n",
@@ -914,7 +1067,7 @@ describe("gherkinPlugin", () => {
       });
 
       test("should escape glob syntax in an excluded path so vitest prunes that file alone", async () => {
-        const root = await createTree({
+        const root = await plantTree({
           "src/(draft)[1].wip.feature": "Feature: draft\n",
           "src/draft1.feature": "Feature: draft1\n",
         });
@@ -927,7 +1080,7 @@ describe("gherkinPlugin", () => {
       });
 
       test("should escape a | in an excluded path so vitest prunes that file alone, never the directory named before it", async () => {
-        const root = await createTree({
+        const root = await plantTree({
           "features/draft/real.feature": "Feature: real\n",
           "features/draft|wip.feature": "Feature: draft or wip\n",
         });
@@ -940,7 +1093,7 @@ describe("gherkinPlugin", () => {
       });
 
       test('should escape a " in an excluded path so vitest prunes that file alone, never its unquoted namesake', async () => {
-        const root = await createTree({
+        const root = await plantTree({
           'features/"draft".feature': "Feature: quoted draft\n",
           "features/draft.feature": "Feature: draft\n",
         });
@@ -953,7 +1106,7 @@ describe("gherkinPlugin", () => {
       });
 
       test("should write each excluded feature file relative to vitest's dir — test.dir or --dir — where it matches test.exclude", async () => {
-        const root = await createTree({
+        const root = await plantTree({
           "features/(draft)[1].wip.feature": "Feature: draft\n",
           "features/a.feature": "Feature: a\n",
           "features/nested/b.wip.feature": "Feature: b wip\n",
@@ -970,7 +1123,7 @@ describe("gherkinPlugin", () => {
       });
 
       test("should write an excluded feature file outside vitest's dir relative to that dir, its `..` segments kept", async () => {
-        const root = await createTree({
+        const root = await plantTree({
           "drafts/c.wip.feature": "Feature: c wip\n",
           "features-old/d.wip.feature": "Feature: d wip\n",
           "features/a.wip.feature": "Feature: a wip\n",
@@ -988,7 +1141,7 @@ describe("gherkinPlugin", () => {
       });
 
       test("should escape glob syntax in an excluded path outside vitest's dir and leave its `..` segments as written", async () => {
-        const root = await createTree({
+        const root = await plantTree({
           "drafts/(c)[1].wip.feature": "Feature: c wip\n",
           "features/a.feature": "Feature: a\n",
         });
@@ -1003,7 +1156,7 @@ describe("gherkinPlugin", () => {
       });
 
       test("should write the entry of an excluded feature file outside vitest's dir whether or not test.include reaches it", async () => {
-        const root = await createTree({
+        const root = await plantTree({
           "drafts/c.wip.feature": "Feature: c wip\n",
           "features/a.feature": "Feature: a\n",
         });
@@ -1026,7 +1179,7 @@ describe("gherkinPlugin", () => {
         // realpath: process.cwd() reads back symlink-resolved (macOS /tmp is
         // /private/tmp), so the root must be too.
         const workingDirectory = await realpath(
-          await createTree({ "pkg/features/a.wip.feature": "Feature: a wip\n" }),
+          await plantTree({ "pkg/features/a.wip.feature": "Feature: a wip\n" }),
         );
         const [plugin] = gherkinPlugin({ exclude: ["**/*.wip.feature"] });
         const testDirectory = process.cwd();
@@ -1046,7 +1199,7 @@ describe("gherkinPlugin", () => {
       });
 
       test("should anchor at the root when vitest's dir is empty, as vitest does", async () => {
-        const root = await createTree({
+        const root = await plantTree({
           "features/a.wip.feature": "Feature: a wip\n",
         });
         const [plugin] = gherkinPlugin({ exclude: ["**/*.wip.feature"] });
@@ -1058,7 +1211,7 @@ describe("gherkinPlugin", () => {
       });
 
       test("should resolve the exclude patterns under test.root and write each file relative to it — vitest runs from test.root", async () => {
-        const parent = await createTree({
+        const parent = await plantTree({
           "app/features/a.wip.feature": "Feature: a wip\n",
           "vite/features/b.wip.feature": "Feature: b wip\n",
         });
@@ -1079,7 +1232,7 @@ describe("gherkinPlugin", () => {
 
     describe("transform", () => {
       test("should compile an excluded feature file unchecked, as the startup checks skip it", async () => {
-        const root = await createTree({
+        const root = await plantTree({
           "drafts/draft.feature": source,
           "src/a.feature": "Feature: a\n",
         });
@@ -1098,7 +1251,7 @@ describe("gherkinPlugin", () => {
 
     describe("buildStart", () => {
       test("should exempt an excluded feature file outside every features pattern from the orphan guard", async () => {
-        const root = await createTree({
+        const root = await plantTree({
           "drafts/draft.feature": "Feature: draft\n",
           "src/a.feature": "Feature: a\n",
         });
@@ -1111,7 +1264,7 @@ describe("gherkinPlugin", () => {
       });
 
       test("should exempt an excluded feature file test.include cannot collect from the collection guard", async () => {
-        const root = await createTree({
+        const root = await plantTree({
           "src/a.feature": "Feature: a\n",
           "src/a.wip.feature": "Feature: a wip\n",
         });
@@ -1124,7 +1277,7 @@ describe("gherkinPlugin", () => {
       });
 
       test("should judge only the files excluded at config time — a matching file created later is guarded like any other", async () => {
-        const root = await createTree({ "src/a.feature": "Feature: a\n" });
+        const root = await plantTree({ "src/a.feature": "Feature: a\n" });
         const [plugin] = gherkinPlugin({ exclude: ["src/**/*.wip.feature"] });
 
         await plugin.config({ root });
@@ -1140,7 +1293,7 @@ describe("gherkinPlugin", () => {
       });
 
       test("should stop with exclude_unmatched naming every literal path that matches no feature file", async () => {
-        const root = await createTree({ "src/a.feature": "Feature: a\n" });
+        const root = await plantTree({ "src/a.feature": "Feature: a\n" });
         const [plugin] = gherkinPlugin({
           exclude: ["src/missing.feature", "src/**/*.none.feature", "src/gone.feature"],
         });
@@ -1158,7 +1311,7 @@ describe("gherkinPlugin", () => {
       });
 
       test("should count a literal path naming a directory or a non-feature file as unmatched", async () => {
-        const root = await createTree({
+        const root = await plantTree({
           "drafts/draft.feature": "Feature: draft\n",
           "src/a.feature": "Feature: a\n",
           "src/a.test.ts": "export {};\n",
@@ -1175,7 +1328,7 @@ describe("gherkinPlugin", () => {
       });
 
       test("should accept a glob that matches no feature file", async () => {
-        const root = await createTree({ "src/a.feature": "Feature: a\n" });
+        const root = await plantTree({ "src/a.feature": "Feature: a\n" });
         const [plugin] = gherkinPlugin({ exclude: ["src/**/*.wip.feature"] });
 
         await plugin.config({ root });
@@ -1185,7 +1338,7 @@ describe("gherkinPlugin", () => {
       });
 
       test("should accept a literal path naming an existing feature file, and exclude that file", async () => {
-        const root = await createTree({
+        const root = await plantTree({
           "src/a.feature": "Feature: a\n",
           "src/b.feature": "Feature: b\n",
         });

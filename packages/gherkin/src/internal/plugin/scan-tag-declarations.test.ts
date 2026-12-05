@@ -4,15 +4,16 @@ import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { captureAsync } from "../../__fixtures__/test-helpers.js";
 import { scanTagDeclarations } from "./scan-tag-declarations.js";
-import { walkFeatureFiles } from "./walk-feature-files.js";
 
 describe("scanTagDeclarations", () => {
   let root: string;
 
+  const underSrc = (...names: Array<string>): Array<string> =>
+    names.map((name) => join(root, "src", `${name}.feature`));
+
   beforeAll(async () => {
     root = await mkdtemp(join(tmpdir(), "gherkin-scan-tags-"));
     await mkdir(join(root, "src"), { recursive: true });
-    await mkdir(join(root, "outside"), { recursive: true });
 
     await writeFile(
       join(root, "src", "a.feature"),
@@ -39,17 +40,6 @@ describe("scanTagDeclarations", () => {
       ].join("\n"),
     );
     await writeFile(join(root, "src", "broken.feature"), "not gherkin at all\n");
-    await writeFile(
-      join(root, "outside", "c.feature"),
-      [
-        "@never-scanned",
-        "Feature: c",
-        "",
-        "  Scenario: s",
-        "    Given a step",
-        "    Then a check holds",
-      ].join("\n"),
-    );
   });
 
   afterAll(async () => {
@@ -60,10 +50,8 @@ describe("scanTagDeclarations", () => {
     await expect(
       scanTagDeclarations({
         declared: [],
-        features: ["src/**/*.feature"],
-        listed: [],
+        listed: underSrc("a", "b", "broken"),
         root,
-        walked: await walkFeatureFiles(root),
       }),
     ).resolves.toEqual([{ name: "lane" }, { name: "smoke" }, { name: "slow" }]);
   });
@@ -72,36 +60,18 @@ describe("scanTagDeclarations", () => {
     await expect(
       scanTagDeclarations({
         declared: ["lane", "unrelated"],
-        features: ["src/**/*.feature"],
-        listed: [],
+        listed: underSrc("a", "b", "broken"),
         root,
-        walked: await walkFeatureFiles(root),
       }),
     ).resolves.toEqual([{ name: "smoke" }, { name: "slow" }]);
   });
 
-  test("should scan only files the features patterns cover", async () => {
-    const names = (
-      await scanTagDeclarations({
-        declared: [],
-        features: ["src/**/*.feature"],
-        listed: [],
-        root,
-        walked: await walkFeatureFiles(root),
-      })
-    ).map((tag) => tag.name);
-
-    expect(names).not.toContain("never-scanned");
-  });
-
-  test("should return nothing for a root whose features carry no tags", async () => {
+  test("should return nothing for an empty listing", async () => {
     await expect(
       scanTagDeclarations({
         declared: [],
-        features: ["outside/none/*.feature"],
         listed: [],
         root,
-        walked: await walkFeatureFiles(root),
       }),
     ).resolves.toEqual([]);
   });
@@ -125,14 +95,11 @@ describe("scanTagDeclarations", () => {
     );
 
     try {
-      const walked = await walkFeatureFiles(root);
       const error = await captureAsync(() =>
         scanTagDeclarations({
           declared: [],
-          features: ["src/**/*.feature"],
-          listed: [],
+          listed: underSrc("a", "b", "broken", "invalid-name"),
           root,
-          walked,
         }),
       );
 
@@ -158,16 +125,14 @@ describe("scanTagDeclarations", () => {
       await expect(
         scanTagDeclarations({
           declared: [],
-          features: ["src/**/*.feature", ".drafts/*.feature"],
-          listed: [draft],
+          listed: [draft, ...underSrc("a", "b", "broken")],
           root,
-          walked: await walkFeatureFiles(root),
         }),
       ).resolves.toEqual([
+        { name: "draft" },
         { name: "lane" },
         { name: "smoke" },
         { name: "slow" },
-        { name: "draft" },
       ]);
     } finally {
       await rm(dirname(draft), { force: true, recursive: true });
@@ -186,14 +151,11 @@ describe("scanTagDeclarations", () => {
     );
 
     try {
-      const walked = await walkFeatureFiles(root);
       const error = await captureAsync(() =>
         scanTagDeclarations({
           declared: [],
-          features: ["src/**/*.feature", ".drafts/*.feature"],
           listed: [draft],
           root,
-          walked,
         }),
       );
 
@@ -225,10 +187,8 @@ describe("scanTagDeclarations", () => {
       const error = await captureAsync(() =>
         scanTagDeclarations({
           declared: [],
-          features: [".drafts/*.feature"],
           listed: [lower, upper],
           root,
-          walked: [],
         }),
       );
 
@@ -255,15 +215,11 @@ describe("scanTagDeclarations", () => {
     );
 
     try {
-      const walked = (await walkFeatureFiles(root)).filter((file) => file !== parked);
-
       await expect(
         scanTagDeclarations({
           declared: [],
-          features: ["src/**/*.feature"],
-          listed: [],
+          listed: underSrc("a", "b", "broken"),
           root,
-          walked,
         }),
       ).resolves.toEqual([{ name: "lane" }, { name: "smoke" }, { name: "slow" }]);
     } finally {

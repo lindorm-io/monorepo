@@ -18,10 +18,12 @@ export type GherkinSettings = {
    */
   exclude?: Array<string>;
   /**
-   * Which `.feature` files run — default `["src/**\/*.feature"]`. A `**`-led
-   * pattern starts at the root. A feature file vitest runs that no pattern
-   * covers, and `exclude` does not name, fails the run; every file the
-   * patterns list, less the files `exclude` names, has its tag names
+   * Which `.feature` files run — default `["src/**\/*.feature"]`: the files the
+   * patterns list together from the root, as vitest lists `test.include`. `/`
+   * is the only separator; alternatives are a brace set (`src/{a,b}.feature`),
+   * never a top-level `|`; a `!` pattern drops files. A feature file vitest
+   * runs that the patterns do not list, and `exclude` does not name, fails the
+   * run; every listed file, less the files `exclude` names, has its tag names
    * validated, collected or not.
    */
   features?: Array<string>;

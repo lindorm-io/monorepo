@@ -2,7 +2,7 @@ import { isString } from "@lindorm/is";
 import { createFilter } from "vite";
 import { configDefaults } from "vitest/config";
 import { GherkinError } from "../../errors/GherkinError.js";
-import { createFeatureFilter } from "./create-feature-filter.js";
+import { listFeatureFiles } from "../features/list-feature-files.js";
 import { toAnchored } from "./to-anchored.js";
 import { toRootUri } from "./to-root-uri.js";
 
@@ -11,14 +11,19 @@ export type AssertFeaturesCollectedOptions = {
   files: Array<string>;
   /** vitest's resolved `test.include`; absent when the consumer set none. */
   include?: Array<string>;
+  /** listFeatureFiles for `features` from the root (gherkin-plugin.ts). */
+  listed: ReadonlySet<string>;
   /** Absolute: vitest's `dir || root`, the directory it globs `include` under. */
   matchDirectory: string;
   root: string;
 };
 
 type UncollectedFeature = {
-  /** The `features` pattern the file matched. */
-  pattern: string;
+  /**
+   * The first `features` pattern whose own listing holds the file; absent
+   * when only the patterns together list it.
+   */
+  pattern?: string;
   /** Root-relative path, matching the coverage guard's message format. */
   uri: string;
 };
@@ -41,7 +46,7 @@ const toCadenceIndependent = (pattern: string): string =>
  * vitest's `test.include` makes it a collected test — a consumer that
  * OVERWRITES `test.include` after wiring (instead of spreading) keeps the
  * coverage check green while every feature silently drops out of the counts.
- * So every file matching a `features` pattern must match an include pattern
+ * So every file `features` lists must match an include pattern
  * in its cadence FAMILY (toCadenceIndependent) — which means an overwrite
  * that keeps only a lane-suffixed glob still passes: the guard proves the
  * family collectable, never the current mode's own derived includes.
@@ -54,6 +59,7 @@ export const assertFeaturesCollected = ({
   features,
   files,
   include,
+  listed,
   matchDirectory,
   root,
 }: AssertFeaturesCollectedOptions): void => {
@@ -71,27 +77,28 @@ export const assertFeaturesCollected = ({
       : createFilter(resolvedInclude.map(toCadenceIndependent).map(toAnchored), [], {
           resolve: matchDirectory,
         });
-  const matchers = features.map((pattern) => ({
-    pattern,
-    matches: createFeatureFilter({ features: [pattern], root }),
-  }));
-
-  const uncollected: Array<UncollectedFeature> = files
-    .map((file) => ({
-      file,
-      pattern: matchers.find(({ matches }) => matches(file))?.pattern,
-    }))
-    .filter(
-      (entry): entry is { file: string; pattern: string } =>
-        // A file outside every `features` pattern is not gherkin's to police
-        // here — it is the coverage guard's orphan.
-        isString(entry.pattern) && collected(entry.file) === false,
-    )
-    .map(({ file, pattern }) => ({ pattern, uri: toRootUri(root, file) }));
+  const uncollected = files.filter(
+    // A file `features` does not list is the coverage guard's orphan.
+    (file) => listed.has(file) && collected(file) === false,
+  );
 
   if (uncollected.length === 0) {
     return;
   }
+
+  // A pattern listed alone loses the `!` patterns beside it and the crawl
+  // root its siblings widen, so it only names a file, on this failure path
+  // (pinned: assert-features-collected.test.ts).
+  const listings = features.map((pattern) => ({
+    listing: new Set(listFeatureFiles({ cwd: root, features: [pattern] })),
+    pattern,
+  }));
+  const entries = uncollected.map((file): UncollectedFeature => {
+    const pattern = listings.find(({ listing }) => listing.has(file))?.pattern;
+    const uri = toRootUri(root, file);
+
+    return isString(pattern) ? { pattern, uri } : { uri };
+  });
 
   const matchDirectoryUri = toRootUri(root, matchDirectory);
 
@@ -100,7 +107,10 @@ export const assertFeaturesCollected = ({
   throw new GherkinError(
     [
       "Feature file(s) matched by `features` but never collected by vitest's `test.include` — the run would stay green without them:",
-      ...uncollected.map(({ pattern, uri }) => `  ${uri} (matches: ${pattern})`),
+      ...entries.map(
+        ({ pattern, uri }) =>
+          `  ${uri} (matches: ${pattern ?? "`features` only as a whole"})`,
+      ),
       `Resolved test.include, relative to \`${matchDirectoryUri}\`:`,
       ...resolvedInclude.map((pattern) => `  ${pattern}`),
     ].join("\n"),
@@ -113,7 +123,7 @@ export const assertFeaturesCollected = ({
         include: resolvedInclude,
         matchDirectory: matchDirectoryUri,
         root,
-        uncollected,
+        uncollected: entries,
       },
     },
   );

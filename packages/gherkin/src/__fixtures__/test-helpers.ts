@@ -1,3 +1,6 @@
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import type { Constructor } from "@lindorm/types";
 import type { z } from "zod";
 import type { GherkinError } from "../errors/GherkinError.js";
@@ -118,3 +121,15 @@ export const listDocumentedSkippedDirectories = (text: string): Array<Array<stri
   [...text.matchAll(DOCUMENTED_SKIPPED_DIRECTORIES)].map(([list]) =>
     [...list.matchAll(QUOTED_NAME)].map(([, name]) => name),
   );
+
+/** A fresh temporary directory holding each root-relative path with its content; the caller removes it. */
+export const createTree = async (files: Record<string, string>): Promise<string> => {
+  const root = await mkdtemp(join(tmpdir(), "gherkin-tree-"));
+
+  for (const [path, content] of Object.entries(files)) {
+    await mkdir(dirname(join(root, path)), { recursive: true });
+    await writeFile(join(root, path), content);
+  }
+
+  return root;
+};
