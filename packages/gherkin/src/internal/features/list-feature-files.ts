@@ -6,8 +6,9 @@ export type ListFeatureFilesOptions = {
   features: Array<string>;
 };
 
-// vitest's `globProjectFiles` options less its `ignore`: a step reached only from a file this
-// listing leaves out is reported. pinned: no-unreached-step.test.ts
+// vitest's `globProjectFiles` options less its `ignore`: the collection check lists
+// `test.include` through it, and the rule reports a step reached only from a file it leaves
+// out. pinned: no-unreached-step.test.ts, assert-features-collected.test.ts
 export const listFeatureFiles = ({
   cwd,
   features,

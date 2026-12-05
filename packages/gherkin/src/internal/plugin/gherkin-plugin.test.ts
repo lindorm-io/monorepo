@@ -344,18 +344,25 @@ describe("gherkinPlugin", () => {
       );
     });
 
-    test("should list `features` once in the config hook and once in buildStart, and not again for a compiled file the listing holds", async () => {
+    test("should list `features` in the config hook and in buildStart, `test.include` once in buildStart, and nothing for a compiled file the listing holds", async () => {
       const root = await plantTree({ "src/a.feature": source });
       const [plugin] = gherkinPlugin();
 
       vi.mocked(listFeatureFiles).mockClear();
 
       await plugin.config({ root });
-      plugin.configResolved({ root, test: { include: ["src/**/*.feature"] } });
+      plugin.configResolved({
+        root,
+        test: { include: ["src/**/*.test.ts", "src/**/*.feature"] },
+      });
       await plugin.buildStart();
       plugin.transform(source, join(root, "src", "a.feature"));
 
-      expect(listFeatureFiles).toHaveBeenCalledTimes(2);
+      expect(vi.mocked(listFeatureFiles).mock.calls).toEqual([
+        [{ cwd: root, features: ["src/**/*.feature"] }],
+        [{ cwd: root, features: ["src/**/*.feature"] }],
+        [{ cwd: root, features: ["src/**/*.test.ts", "src/**/*.feature"] }],
+      ]);
     });
 
     test("should keep the listing a miss relists, so a feature file created after buildStart is listed once across its compiles", async () => {

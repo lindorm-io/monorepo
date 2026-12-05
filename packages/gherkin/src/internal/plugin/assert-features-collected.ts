@@ -1,9 +1,7 @@
 import { isString } from "@lindorm/is";
-import { createFilter } from "vite";
 import { configDefaults } from "vitest/config";
 import { GherkinError } from "../../errors/GherkinError.js";
 import { listFeatureFiles } from "../features/list-feature-files.js";
-import { toAnchored } from "./to-anchored.js";
 import { toRootUri } from "./to-root-uri.js";
 
 export type AssertFeaturesCollectedOptions = {
@@ -28,17 +26,29 @@ type UncollectedFeature = {
   uri: string;
 };
 
+const CADENCE_SUFFIX = /\.(integration|weekly)\.feature$/;
+
+// `!(` opens an extglob, which tinyglobby lists as a positive glob (pinned:
+// assert-features-collected.test.ts).
+const isPositiveGlob = (glob: string): boolean =>
+  glob.startsWith("!") === false || glob.startsWith("!(");
+
 /**
  * A lane include narrows `pattern.feature` to the suffixed form
  * (`toFeatureIncludes` in the repo's vitest.config.base.mjs): the suffixed
- * include proves the
- * cadence-independent FAMILY is wired for collection, so a plain feature the
- * integration/weekly lane correctly leaves out must not read as
- * uncollectable. Pinned by the integration-mode child in
- * src/e2e/base-config-wiring.test.ts.
+ * include proves the cadence-independent FAMILY is wired for collection, so a
+ * plain feature the integration/weekly lane correctly leaves out must not read
+ * as uncollectable. Each positive suffixed glob is listed as written and
+ * beside its family; a `!` glob keeps its suffix, since widening an ignore
+ * narrows the listing. Pinned by the integration-mode child in
+ * src/e2e/base-config-wiring.test.ts and assert-features-collected.test.ts.
  */
-const toCadenceIndependent = (pattern: string): string =>
-  pattern.replace(/\.(integration|weekly)\.feature$/, ".feature");
+const toCollectedGlobs = (include: Array<string>): Array<string> => [
+  ...include,
+  ...include
+    .filter((glob) => isPositiveGlob(glob) && CADENCE_SUFFIX.test(glob))
+    .map((glob) => glob.replace(CADENCE_SUFFIX, ".feature")),
+];
 
 /**
  * The companion of assert-features-covered.ts, closing the other half of the
@@ -46,10 +56,11 @@ const toCadenceIndependent = (pattern: string): string =>
  * vitest's `test.include` makes it a collected test — a consumer that
  * OVERWRITES `test.include` after wiring (instead of spreading) keeps the
  * coverage check green while every feature silently drops out of the counts.
- * So every file `features` lists must match an include pattern
- * in its cadence FAMILY (toCadenceIndependent) — which means an overwrite
- * that keeps only a lane-suffixed glob still passes: the guard proves the
- * family collectable, never the current mode's own derived includes.
+ * So every file `features` lists must be among the files vitest lists through
+ * `test.include` from its directory, each positive suffixed glob also listed
+ * as its cadence FAMILY (toCollectedGlobs) — which means an overwrite that
+ * keeps only a lane-suffixed glob still passes: the guard proves the family
+ * collectable, never the current mode's own derived includes.
  * `test.exclude` is never consulted: a lane exclusion prunes files the
  * include still names, and a feature that must never be collected is named
  * by the `exclude` setting, whose files never reach this guard
@@ -67,19 +78,17 @@ export const assertFeaturesCollected = ({
   // can never match `*.feature`, and substituting the real defaults keeps
   // the error naming the list vitest actually uses.
   const resolvedInclude = include ?? [...configDefaults.include];
-  // An EXPLICITLY empty include collects nothing in vitest, but createFilter
-  // reads an empty include list as "match everything" — handed through, the
-  // guard would fail OPEN on the one config that collects the least. So
-  // empty ⇒ no file is collectable.
-  const collected =
-    resolvedInclude.length === 0
-      ? () => false
-      : createFilter(resolvedInclude.map(toCadenceIndependent).map(toAnchored), [], {
-          resolve: matchDirectory,
-        });
+  // One listing of the whole set, as vitest lists it: a `!` glob listed alone
+  // drops nothing (pinned: assert-features-collected.test.ts).
+  const collected = new Set(
+    listFeatureFiles({
+      cwd: matchDirectory,
+      features: toCollectedGlobs(resolvedInclude),
+    }),
+  );
   const uncollected = files.filter(
     // A file `features` does not list is the coverage guard's orphan.
-    (file) => listed.has(file) && collected(file) === false,
+    (file) => listed.has(file) && collected.has(file) === false,
   );
 
   if (uncollected.length === 0) {
@@ -117,7 +126,7 @@ export const assertFeaturesCollected = ({
     {
       code: "feature_not_collected",
       details:
-        "A .feature file matches the configured `features` patterns but vitest never collects it — the coverage check passes, the counts stay green, and the feature silently never runs. Either no `test.include` pattern matches it: append the feature globs to `test.include` by spreading the existing array — never overwrite it. Or it lies outside `test.dir` / `--dir`, the directory vitest reads `test.include` from: move it inside, or widen the directory. A feature that must never be collected belongs in the gherkin `exclude` setting.",
+        "A .feature file matches the configured `features` patterns but vitest never collects it — the coverage check passes, the counts stay green, and the feature silently never runs. Either no `test.include` pattern matches it: append the feature globs to `test.include` by spreading the existing array — never overwrite it. Or it lies outside `test.dir` / `--dir`, the directory vitest reads `test.include` from: move it inside, or widen the directory. Or vitest's listing reads a `test.include` glob differently than it looks: `/` is the only path separator, alternatives are a brace set such as `src/{a,b}.feature`, never a top-level `|`, and a `!` glob drops the files it matches, so keep a lane exclusion in `test.exclude`. A feature that must never be collected belongs in the gherkin `exclude` setting.",
       data: {
         features,
         include: resolvedInclude,
